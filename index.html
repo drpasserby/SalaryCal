@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>俸禄计算器</title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial; padding: 24px; background:#f7f8fa; }
+      .card { background: white; padding:18px; border-radius:8px; box-shadow:0 2px 10px rgba(0,0,0,.06); max-width:900px; margin:0 auto; }
+      h1{margin:0 0 12px}
+      .row{display:flex;gap:12px;flex-wrap:wrap}
+      label{display:block;font-size:13px;color:#333;margin-bottom:6px}
+      input[type="number"], select{padding:8px;border-radius:6px;border:1px solid #ddd;width:200px}
+      .controls{display:flex;gap:12px;margin-bottom:12px}
+      .result{margin-top:16px;padding:12px;border-radius:6px;background:#fafbff;border:1px solid #eef}
+      .muted{color:#666;font-size:13px}
+      .small{font-size:13px}
+      button{padding:8px 12px;border-radius:6px;border:1px solid #2b6cb0;background:#2b6cb0;color:#fff;cursor:pointer}
+      .secondary{background:#fff;color:#2b6cb0}
+      .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+    </style>
+  </head>
+  <body>
+    <div id="app" class="card">
+      <h1>俸禄计算器</h1>
+      <div class="muted">输入你的月收入，选择金属与换算标准，计算相当于多少两金/银（支持实时行情与手动输入）。</div>
+
+      <div style="margin-top:14px" class="grid">
+        <div>
+          <label>月收入</label>
+          <input type="number" v-model.number="income" min="0" />
+          <div class="small muted" style="margin-top:6px">货币：</div>
+          <select v-model="currency">
+            <option value="CNY">CNY (人民币)</option>
+            <option value="USD">USD (美元)</option>
+            <option value="EUR">EUR</option>
+          </select>
+        </div>
+
+        <div>
+          <label>金属</label>
+          <select v-model="metal">
+            <option value="gold">黄金</option>
+            <option value="silver">白银</option>
+          </select>
+
+          <div style="margin-top:8px">
+            <label>换算方式</label>
+            <select v-model="liangMode">
+              <option value="ancient">古制（1两 = 37.5 g）</option>
+              <option value="modern">现代（1两 = 50 g）</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label>行情来源 / 操作</label>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button @click="updatePrices">获取实时金银价</button>
+            <button class="secondary" @click="resetManual">重置手动值</button>
+          </div>
+          <div class="small muted">若无法访问实时接口，可在下方手动输入每盎司价格（USD/盎司）或直接输入每克价。</div>
+        </div>
+
+        <div>
+          <label>手动覆盖（可选）</label>
+          <div class="row" style="align-items:center">
+            <div>
+              <div class="small">每盎司价 (USD/oz)</div>
+              <input type="number" v-model.number="manualPerOunce" placeholder="留空使用实时值" />
+            </div>
+            <div>
+              <div class="small">或 每克价 (任意货币/ g)</div>
+              <input type="number" v-model.number="manualPerGram" placeholder="优先使用每克价" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="result">
+        <div class="row" style="align-items:center;justify-content:space-between">
+          <div>
+            <strong>当前行情</strong>
+            <div class="muted small">来源: metals.live（USD/oz），汇率来自 exchangerate.host；如失败可手动输入</div>
+          </div>
+          <div class="muted small">更新: {{ lastUpdatedText }}</div>
+        </div>
+
+        <div style="margin-top:12px; display:flex; gap:14px; flex-wrap:wrap">
+          <div>
+            <div class="small muted">{{ metalLabel }} 单位价</div>
+            <div><strong>{{ displayPricePerLiangText }}</strong></div>
+            <div class="muted small">（每两 = {{ liangGrams }} g）</div>
+          </div>
+
+          <div>
+            <div class="small muted">你的月收入等同于</div>
+            <div><strong>{{ liangEquivalent }} 两</strong></div>
+            <div class="muted small">（约 {{ gramsEquivalent }} 克）</div>
+          </div>
+
+          <div>
+            <div class="small muted">按当前货币计</div>
+            <div><strong>{{ formattedCurrency(income) }} {{ currency }}</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:14px" class="muted small">说明：1 盎司 (troy oz) = 31.1034768 克。古制两取 37.5 g，现代市制两取 50 g。</div>
+    </div>
+
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+    <script>
+      const { createApp, ref, computed } = Vue;
+
+      createApp({
+        setup(){
+          const income = ref(10000);
+          const currency = ref('CNY');
+          const metal = ref('gold');
+          const liangMode = ref('ancient');
+          const manualPerOunce = ref(null);
+          const manualPerGram = ref(null);
+
+          const live = ref({ gold_oz_usd: null, silver_oz_usd: null });
+          const usdToLocal = ref(1); 
+          const lastUpdated = ref(null);
+          const error = ref(null);
+
+          const updatePrices = async () => {
+            error.value = null;
+            try{
+
+              const res = await fetch('https://api.metals.live/v1/spot');
+              if(!res.ok) throw new Error('行情接口响应错误');
+              const arr = await res.json();
+
+              const g = arr.find(x=>x.metal==='gold');
+              const s = arr.find(x=>x.metal==='silver');
+              if(g) live.value.gold_oz_usd = g.price;
+              if(s) live.value.silver_oz_usd = s.price;
+
+              if(currency.value !== 'USD'){
+                const r = await fetch(`https://api.exchangerate.host/latest?base=USD&symbols=${currency.value}`);
+                if(r.ok){
+                  const jr = await r.json();
+                  usdToLocal.value = jr.rates[currency.value] || 1;
+                }
+              } else {
+                usdToLocal.value = 1;
+              }
+
+              lastUpdated.value = new Date().toISOString();
+            }catch(e){
+              error.value = e.message || String(e);
+
+            }
+          };
+
+          const resetManual = () => { manualPerOunce.value = null; manualPerGram.value = null; };
+
+          const liangGrams = computed(()=> liangMode.value === 'ancient' ? 37.5 : 50);
+
+
+          const pricePerGram = computed(()=>{
+
+            if(manualPerGram.value && manualPerGram.value>0) return manualPerGram.value * (currency.value === 'USD' ? 1 : 1); 
+            const perOunce = (manualPerOunce.value && manualPerOunce.value>0) ? manualPerOunce.value : (metal.value === 'gold' ? live.value.gold_oz_usd : live.value.silver_oz_usd);
+            if(!perOunce) return null;
+            const perGramUSD = perOunce / 31.1034768;
+
+            const factor = usdToLocal.value || 1;
+           
+            return perGramUSD * factor;
+          });
+
+          const pricePerLiang = computed(()=>{
+            const pg = pricePerGram.value;
+            if(!pg) return null;
+            return pg * liangGrams.value;
+          });
+
+          const liangEquivalent = computed(()=>{
+            if(!pricePerLiang.value || pricePerLiang.value === 0) return '—';
+
+            const v = income.value / pricePerLiang.value;
+            return (Math.round(v * 10000)/10000).toLocaleString();
+          });
+
+          const gramsEquivalent = computed(()=>{
+            if(liangEquivalent.value === '—') return '—';
+            const g = (parseFloat(String(liangEquivalent.value).replace(/,/g,'')) * liangGrams.value);
+            return (Math.round(g*100)/100).toLocaleString();
+          });
+
+          const displayPricePerLiangText = computed(()=>{
+            if(!pricePerLiang.value) return '实时行情不可用（请手动输入）';
+            return `${formattedCurrency(pricePerLiang.value)} ${currency.value} / 两`;
+          });
+
+          const lastUpdatedText = computed(()=> lastUpdated.value ? new Date(lastUpdated.value).toLocaleString() : '未更新');
+
+          function formattedCurrency(v){
+            if(v==null) return '—';
+            const num = Number(v);
+            return num.toLocaleString(undefined, {maximumFractionDigits:4});
+          }
+
+          const metalLabel = computed(()=> metal.value === 'gold' ? '黄金' : '白银');
+
+
+          updatePrices();
+
+          return { income, currency, metal, liangMode, manualPerOunce, manualPerGram, updatePrices, resetManual,
+            liangGrams, pricePerGram, pricePerLiang, liangEquivalent, gramsEquivalent, displayPricePerLiangText, lastUpdatedText, formattedCurrency, metalLabel
+          };
+        }
+      }).mount('#app');
+    </script>
+  </body>
+</html>
