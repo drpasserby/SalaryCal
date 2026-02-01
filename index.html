@@ -122,38 +122,88 @@
           const manualPerOunce = ref(null);
           const manualPerGram = ref(null);
 
-          const live = ref({ gold_oz_usd: null, silver_oz_usd: null });
-          const usdToLocal = ref(1); 
+          const live = ref({ gold_oz_usd: null, silver_oz_usd: null, gold_per_gram_cny: null });
+          const exchange = ref({ usdToLocal: 1, cnyToLocal: 1 });
           const lastUpdated = ref(null);
           const error = ref(null);
+
+          const BAIDU_GOLD_API = 'https://gushitong.baidu.com/opendata?openapi=1&dspName=iphone&tn=tangram&client=app&query=AU888&code=AU888&word=AU888&resource_id=51287&ma_ver=4&finClientType=pc';
 
           const updatePrices = async () => {
             error.value = null;
             try{
-
-              const res = await fetch('https://api.metals.live/v1/spot');
-              if(!res.ok) throw new Error('行情接口响应错误');
-              const arr = await res.json();
-
-              const g = arr.find(x=>x.metal==='gold');
-              const s = arr.find(x=>x.metal==='silver');
-              if(g) live.value.gold_oz_usd = g.price;
-              if(s) live.value.silver_oz_usd = s.price;
-
-              if(currency.value !== 'USD'){
-                const r = await fetch(`https://api.exchangerate.host/latest?base=USD&symbols=${currency.value}`);
+              // 1) 尝试使用百度古市接口获取黄金价（通常为 CNY 单位）
+              try{
+                const r = await fetch(BAIDU_GOLD_API);
                 if(r.ok){
-                  const jr = await r.json();
-                  usdToLocal.value = jr.rates[currency.value] || 1;
+                  const txt = await r.text();
+                  let j = null;
+                  try{ j = JSON.parse(txt); }catch(_){
+                    const idx = txt.indexOf('{');
+                    if(idx>=0){
+                      try{ j = JSON.parse(txt.slice(idx)); }catch(__){ j = null; }
+                    }
+                  }
+                  if(j){
+                    function findNumber(obj){
+                      if(obj==null) return null;
+                      if(typeof obj === 'number' && isFinite(obj)) return obj;
+                      if(typeof obj === 'string'){
+                        const m = obj.match(/\d+(?:\.\d+)?/);
+                        if(m) return parseFloat(m[0]);
+                        return null;
+                      }
+                      if(Array.isArray(obj)){
+                        for(const it of obj){ const v = findNumber(it); if(v!=null) return v; }
+                      } else if(typeof obj === 'object'){
+                        const priority = ['price','now','last','latest','最新价','现价','price_cny','price_g','lastPrice','currentPri','cur','tradePrice','value'];
+                        for(const k of priority){ if(obj[k]!=null){ const v = findNumber(obj[k]); if(v!=null) return v; } }
+                        for(const k of Object.keys(obj)){ const v = findNumber(obj[k]); if(v!=null) return v; }
+                      }
+                      return null;
+                    }
+                    const num = findNumber(j);
+                    if(num) live.value.gold_per_gram_cny = num; // 假定为 CNY/克
+                  }
                 }
-              } else {
-                usdToLocal.value = 1;
+              }catch(e){ }
+
+              // 2) 回退获取 metals.live（用于白银或补充金的 oz 数据）
+              try{
+                const res = await fetch('https://api.metals.live/v1/spot');
+                if(res.ok){
+                  const arr = await res.json();
+                  const g = arr.find(x=>x.metal==='gold');
+                  const s = arr.find(x=>x.metal==='silver');
+                  if(g) live.value.gold_oz_usd = g.price;
+                  if(s) live.value.silver_oz_usd = s.price;
+                }
+              }catch(e){ }
+
+              // 3) 获取汇率：USD -> 目标货币 和 CNY -> 目标货币
+              try{
+                if(currency.value !== 'USD'){
+                  const r1 = await fetch(`https://api.exchangerate.host/latest?base=USD&symbols=${currency.value}`);
+                  if(r1.ok){ const j1 = await r1.json(); exchange.value.usdToLocal = j1.rates[currency.value] || 1; }
+                } else { exchange.value.usdToLocal = 1; }
+
+                if(currency.value !== 'CNY'){
+                  const r2 = await fetch(`https://api.exchangerate.host/latest?base=CNY&symbols=${currency.value}`);
+                  if(r2.ok){ const j2 = await r2.json(); exchange.value.cnyToLocal = j2.rates[currency.value] || 1; }
+                } else { exchange.value.cnyToLocal = 1; }
+              }catch(e){ }
+
+              // 4) 若未从百度得到每克价，但有 oz/USD 数据，则用 USD->CNY 汇率推算每克 CNY
+              if(!live.value.gold_per_gram_cny && live.value.gold_oz_usd){
+                try{
+                  const r3 = await fetch('https://api.exchangerate.host/latest?base=USD&symbols=CNY');
+                  if(r3.ok){ const j3 = await r3.json(); const usdToCny = j3.rates['CNY'] || 1; live.value.gold_per_gram_cny = (live.value.gold_oz_usd * usdToCny) / 31.1034768; }
+                }catch(e){ }
               }
 
               lastUpdated.value = new Date().toISOString();
             }catch(e){
               error.value = e.message || String(e);
-
             }
           };
 
@@ -161,16 +211,17 @@
 
           const liangGrams = computed(()=> liangMode.value === 'ancient' ? 37.5 : 50);
 
-
           const pricePerGram = computed(()=>{
+            if(manualPerGram.value && manualPerGram.value>0) return manualPerGram.value;
 
-            if(manualPerGram.value && manualPerGram.value>0) return manualPerGram.value * (currency.value === 'USD' ? 1 : 1); 
+            if(metal.value === 'gold' && live.value.gold_per_gram_cny){
+              return live.value.gold_per_gram_cny * (exchange.value.cnyToLocal || 1);
+            }
+
             const perOunce = (manualPerOunce.value && manualPerOunce.value>0) ? manualPerOunce.value : (metal.value === 'gold' ? live.value.gold_oz_usd : live.value.silver_oz_usd);
             if(!perOunce) return null;
             const perGramUSD = perOunce / 31.1034768;
-
-            const factor = usdToLocal.value || 1;
-           
+            const factor = exchange.value.usdToLocal || 1;
             return perGramUSD * factor;
           });
 
@@ -182,7 +233,6 @@
 
           const liangEquivalent = computed(()=>{
             if(!pricePerLiang.value || pricePerLiang.value === 0) return '—';
-
             const v = income.value / pricePerLiang.value;
             return (Math.round(v * 10000)/10000).toLocaleString();
           });
@@ -208,11 +258,10 @@
 
           const metalLabel = computed(()=> metal.value === 'gold' ? '黄金' : '白银');
 
-
           updatePrices();
 
           return { income, currency, metal, liangMode, manualPerOunce, manualPerGram, updatePrices, resetManual,
-            liangGrams, pricePerGram, pricePerLiang, liangEquivalent, gramsEquivalent, displayPricePerLiangText, lastUpdatedText, formattedCurrency, metalLabel
+            liangGrams, pricePerGram, pricePerLiang, liangEquivalent, gramsEquivalent, displayPricePerLiangText, lastUpdatedText, formattedCurrency, metalLabel, live, exchange
           };
         }
       }).mount('#app');
