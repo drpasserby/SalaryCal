@@ -54,12 +54,12 @@
         </div>
 
         <div>
-          <label>行情来源 / 操作</label>
+          <label>操作</label>
           <div style="display:flex;gap:8px;margin-bottom:8px">
-            <button @click="updatePrices">获取实时金银价</button>
+            <button class="secondary"><a class="secondary" href="https://quote.cngold.org/gjs/gjhj_xhhj.html?key=au" target="_blank" rel="noopener">打开金价页面</a></button>
             <button class="secondary" @click="resetManual">重置手动值</button>
           </div>
-          <div class="small muted">若无法访问实时接口，可在下方手动输入每盎司价格（USD/盎司）或直接输入每克价。</div>
+          <div class="small muted">仅使用手动输入的每盎司或每克价格进行计算（无实时抓取）。</div>
         </div>
 
         <div>
@@ -67,7 +67,7 @@
           <div class="row" style="align-items:center">
             <div>
               <div class="small">每盎司价 (USD/oz)</div>
-              <input type="number" v-model.number="manualPerOunce" placeholder="留空使用实时值" />
+              <input type="number" v-model.number="manualPerOunce" placeholder="请输入价格" />
             </div>
             <div>
               <div class="small">或 每克价 (任意货币/ g)</div>
@@ -78,14 +78,6 @@
       </div>
 
       <div class="result">
-        <div class="row" style="align-items:center;justify-content:space-between">
-          <div>
-            <strong>当前行情</strong>
-            <div class="muted small">来源: metals.live（USD/oz），汇率来自 exchangerate.host；如失败可手动输入</div>
-          </div>
-          <div class="muted small">更新: {{ lastUpdatedText }}</div>
-        </div>
-
         <div style="margin-top:12px; display:flex; gap:14px; flex-wrap:wrap">
           <div>
             <div class="small muted">{{ metalLabel }} 单位价</div>
@@ -127,7 +119,7 @@
           const lastUpdated = ref(null);
           const error = ref(null);
 
-          const BAIDU_GOLD_API = 'https://gushitong.baidu.com/opendata?openapi=1&dspName=iphone&tn=tangram&client=app&query=AU888&code=AU888&word=AU888&resource_id=51287&ma_ver=4&finClientType=pc';
+          const BAIDU_GOLD_API = 'https://api.jijinhao.com/sQuoteCenter/todayMin.htm?code=JO_71';
 
           const updatePrices = async () => {
             error.value = null;
@@ -244,7 +236,7 @@
           });
 
           const displayPricePerLiangText = computed(()=>{
-            if(!pricePerLiang.value) return '实时行情不可用（请手动输入）';
+            if(!pricePerLiang.value) return '0';
             return `${formattedCurrency(pricePerLiang.value)} ${currency.value} / 两`;
           });
 
